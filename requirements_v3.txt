@@ -1,0 +1,27 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  Job Intelligence v3 — Python Dependencies
+#  Install: pip install -r requirements_v3.txt
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ── Core scraping ─────────────────────────────────────────────────────────────
+python-jobspy>=1.1.0
+requests>=2.31.0
+
+# ── Config & data handling ────────────────────────────────────────────────────
+pyyaml>=6.0
+pandas>=2.0.0
+openpyxl>=3.1.0
+tqdm>=4.66.0
+
+# ── Priority 1: Supabase ──────────────────────────────────────────────────────
+supabase>=2.5.0
+
+# ── Priority 3: Better Stack logging ──────────────────────────────────────────
+logtail-python>=0.2.6
+
+# ── Priority 5: Claude API ────────────────────────────────────────────────────
+anthropic>=0.34.0
+
+# ── Dashboard (optional — only needed for streamlit dashboard.py) ─────────────
+# streamlit>=1.35.0
+# plotly>=5.22.0

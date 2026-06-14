@@ -1,0 +1,98 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  Job Intelligence v3 — Configuration Template
+#  Copy this to config.yaml and customise. config.yaml is git-ignored.
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ── Job roles to search ──────────────────────────────────────────────────────
+roles:
+  - Windows Server Administrator
+  - System Engineer
+  - VMware Administrator
+  - System Analyst
+  - IT Engineer
+  - Infrastructure Engineer
+  # - Backup Administrator     # uncomment to re-enable
+  # - Storage Administrator
+
+# ── Locations ────────────────────────────────────────────────────────────────
+locations:
+  - Hyderabad
+  - Bengaluru
+  - Bangalore
+  - Visakhapatnam
+  - Andhra Pradesh
+  # - Mumbai
+  # - Pune
+  # - Chennai
+  # - Remote
+
+# ── Job sites to scrape ───────────────────────────────────────────────────────
+jobspy_sites:
+  - indeed
+  - linkedin
+  - google
+
+# ── Scraping settings ─────────────────────────────────────────────────────────
+scraping:
+  results_per_query: 40     # Jobs fetched per role × location × site query
+  days_old: 7               # Only include postings from the last N days
+  concurrency: 6            # Parallel workers (reduce if rate-limited)
+  batch_delay_min: 12       # Min seconds between batches
+  batch_delay_max: 18       # Max seconds between batches (random in range)
+  max_retries: 3            # Retry failed queries N times
+  retry_delay_base: 5       # Base seconds for exponential backoff
+
+# ── Filtering settings ────────────────────────────────────────────────────────
+filtering:
+  min_match_percent: 25     # Drop jobs below this keyword-match score
+  role_pause_threshold: 65  # Auto-pause roles whose avg priority drops below this
+  role_pause_window_days: 7 # Evaluate avg priority over the last N days
+
+# ── Email report settings ─────────────────────────────────────────────────────
+email:
+  max_new_per_source: 80      # Max new jobs shown per source in email
+  max_recent_per_source: 100  # Max recent jobs shown per source in email
+  recent_window_hours: 72     # "Recent" window (hours)
+
+# ── Response caching ──────────────────────────────────────────────────────────
+cache:
+  enabled: true
+  ttl_hours: 6              # Cached responses expire after N hours
+
+# ── Notification channels ─────────────────────────────────────────────────────
+notifications:
+  email_enabled: true
+  slack_enabled: false
+  teams_enabled: false
+
+# ── Claude AI matching (Priority 5) ───────────────────────────────────────────
+claude_matching:
+  enabled: true
+  model: claude-haiku-4-5-20251001   # Fast + cheap for bulk scoring
+  min_desc_length: 100               # Skip AI scoring if description < N chars
+  batch_size: 10                     # Jobs scored per API call
+
+# ── Your candidate profile ────────────────────────────────────────────────────
+# IMPORTANT: Keep this in config.yaml only — never commit to Git.
+# Claude uses this to score each job's fit against your actual resume.
+candidate_profile: |
+  Windows Server Administrator with 5+ years experience.
+  Skills: Windows Server 2016/2019/2022, Active Directory, Group Policy,
+  VMware vSphere 6.x/7.x, vCenter, ESXi, PowerShell scripting,
+  ServiceNow ITSM, ITIL certified, DNS, DHCP, WSUS, Patch Management,
+  Monitoring (Dynatrace, SolarWinds), Backup & Recovery.
+  Certifications: ITIL Foundation, VCP (optional).
+  Location preference: Hyderabad, Bangalore (open to remote).
+  Experience level: Mid-Senior (5–10 years total IT experience).
+
+# ── Company filters ───────────────────────────────────────────────────────────
+company_blacklist: []
+  # - "Body Shop Co"
+  # - "Recruiter Farm Ltd"
+
+company_whitelist: []
+  # - "Infosys"
+  # - "Wipro"
+  # - "HCL Technologies"
+  # - "Tata Consultancy Services"
+  # - "Tech Mahindra"

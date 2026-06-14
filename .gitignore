@@ -1,0 +1,50 @@
+# ─── Secrets — NEVER commit these ──────────────────────────────────────────
+.env
+*.env.*
+!.env.example
+
+# ─── User config (contains candidate_profile) ───────────────────────────────
+config.yaml
+!config.yaml.template
+
+# ─── Generated data directories ──────────────────────────────────────────────
+job_data/
+job_analytics.csv
+last_run.json
+role_state.json
+metrics.json
+
+# ─── Python cache ─────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# ─── Virtual environments ─────────────────────────────────────────────────────
+venv/
+env/
+ENV/
+.venv/
+.virtualenv/
+
+# ─── IDE ──────────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ─── OS ───────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ─── Logs & cache ─────────────────────────────────────────────────────────────
+*.log
+*.pkl
+.cache/
+
+# ─── Build artifacts ──────────────────────────────────────────────────────────
+dist/
+build/
+*.egg-info/

@@ -1,0 +1,8 @@
+{
+  "paused_roles": {
+    "Backup Administrator": {
+      "until": "2026-02-17",
+      "reason": "Avg Priority 48 < 65 over last 7 days"
+    }
+  }
+}

@@ -1,0 +1,44 @@
+version: '3.8'
+
+services:
+  # ── Scraper ─────────────────────────────────────────────────────────────────
+  job-scraper:
+    build: .
+    container_name: job-intelligence-scraper
+    environment:
+      # Email
+      - EMAIL_USER=${EMAIL_USER}
+      - EMAIL_PASS=${EMAIL_PASS}
+      - EMAIL_TO=${EMAIL_TO}
+      - SMTP_SERVER=${SMTP_SERVER:-smtp.gmail.com}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      # Priority 1: Supabase
+      - SUPABASE_URL=${SUPABASE_URL}
+      - SUPABASE_SERVICE_KEY=${SUPABASE_SERVICE_KEY}
+      # Priority 3: Better Stack
+      - BETTERSTACK_TOKEN=${BETTERSTACK_TOKEN}
+      # Priority 5: Claude AI
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      # Optional notifications
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+      - TEAMS_WEBHOOK_URL=${TEAMS_WEBHOOK_URL}
+    volumes:
+      - ./job_data:/app/job_data
+      - ./config.yaml:/app/config.yaml:ro
+    restart: unless-stopped
+
+  # ── Dashboard (optional — only if running locally without Vercel) ─────────
+  # dashboard:
+  #   image: python:3.11-slim
+  #   container_name: job-intelligence-dashboard
+  #   working_dir: /app
+  #   command: >
+  #     sh -c "pip install streamlit pandas plotly supabase --quiet
+  #            && streamlit run dashboard.py --server.port 8501"
+  #   environment:
+  #     - SUPABASE_URL=${SUPABASE_URL}
+  #     - SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}
+  #   volumes:
+  #     - ./dashboard.py:/app/dashboard.py:ro
+  #   ports:
+  #     - "8501:8501"

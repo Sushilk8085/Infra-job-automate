@@ -1,0 +1,77 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  Job Intelligence v3 — Wintel, VMware, NetApp & O365 Configuration
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ── Job roles to search ──────────────────────────────────────────────────────
+roles:
+  - Windows Server Administrator
+  - VMware Administrator
+  - Backup Administrator
+  - Wintel Engineer
+  - Office 365 Administrator
+  - Systems Engineer
+
+# ── Locations ────────────────────────────────────────────────────────────────
+locations:
+  - Navi Mumbai
+  - Mumbai
+  - Pune
+
+# ── Job sites to scrape ───────────────────────────────────────────────────────
+jobspy_sites:
+  - indeed
+  - linkedin
+  - google
+
+# ── Scraping settings ─────────────────────────────────────────────────────────
+scraping:
+  results_per_query: 40     # Jobs fetched per role × location × site query
+  days_old: 7               # Only include postings from the last N days
+  concurrency: 6            # Parallel workers (reduce if rate-limited)
+  batch_delay_min: 12       # Min seconds between batches
+  batch_delay_max: 18       # Max seconds between batches (random in range)
+  max_retries: 3            # Retry failed queries N times
+  retry_delay_base: 5       # Base seconds for exponential backoff
+
+# ── Filtering settings ────────────────────────────────────────────────────────
+filtering:
+  min_match_percent: 25     # Drop jobs below this keyword-match score
+  role_pause_threshold: 65  # Auto-pause roles whose avg priority drops below this
+  role_pause_window_days: 7 # Evaluate avg priority over the last N days
+
+# ── Email report settings ─────────────────────────────────────────────────────
+email:
+  max_new_per_source: 80      # Max new jobs shown per source in email
+  max_recent_per_source: 100  # Max recent jobs shown per source in email
+  recent_window_hours: 72     # "Recent" window (hours)
+
+# ── Response caching ──────────────────────────────────────────────────────────
+cache:
+  enabled: true
+  ttl_hours: 6              # Cached responses expire after N hours
+
+# ── Notification channels ─────────────────────────────────────────────────────
+notifications:
+  email_enabled: true
+  slack_enabled: false
+  teams_enabled: false
+
+# ── Claude AI matching (Priority 5) ───────────────────────────────────────────
+claude_matching:
+  enabled: true
+  model: claude-haiku-4-5-20251001   # Fast + cheap for bulk scoring
+  min_desc_length: 100               # Skip AI scoring if description < N chars
+  batch_size: 10                     # Jobs scored per API call
+
+# ── Your candidate profile ────────────────────────────────────────────────────
+# Claude uses this to score each job's fit against your actual resume.
+candidate_profile: |
+  Systems Engineer with 5+ years of experience specializing in Windows Server Administration, VMware Administration, NetApp Backup, O365, and Active Directory.
+  Skills: Windows Server 2012/2016/2019/2022, Active Directory, Group Policy (GPO), DNS, DHCP, VMware vSphere (ESXi, vCenter), NetApp storage, backup solutions (Veeam, Commvault, NetApp Snapshot), Office 365 administration (Exchange Online, SharePoint Online, Teams), PowerShell scripting.
+  Certifications: MCSA/MCSE, VCP (VMware Certified Professional), NetApp Certified preferred.
+  Location preference: Navi Mumbai, Mumbai, Pune (open to remote).
+  Experience level: Mid-Senior (5-8 years experience).
+
+# ── Company filters ───────────────────────────────────────────────────────────
+company_blacklist: []
+company_whitelist: []
