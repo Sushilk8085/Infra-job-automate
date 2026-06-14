@@ -1,0 +1,136 @@
+name: Daily Job Scraper (Friend F - Wintel, VMware & NetApp Backup)
+
+on:
+  schedule:
+    - cron: '30 3 * * *'   # Runs daily at 9:00 AM IST (3:30 AM UTC)
+  workflow_dispatch:      # Allows running manually from the Actions tab
+
+permissions:
+  contents: write         # Allows the workflow to push DB updates back to the repo
+
+jobs:
+  scrape-and-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      # ── 1. CHECKOUT CODE ──────────────────────────────────────────────
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      # ── 2. SET UP PYTHON ──────────────────────────────────────────────
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      # ── 3. INSTALL DEPENDENCIES ───────────────────────────────────────
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pandas python-jobspy playwright pyyaml requests tqdm
+          if [ -f requirements_v3.txt ]; then pip install -r requirements_v3.txt; fi
+
+      # ── 4. INSTALL PLAYWRIGHT ─────────────────────────────────────────
+      - name: Install Playwright Browser
+        run: |
+          playwright install --with-deps chromium
+
+      # ── 5. GENERATE DYNAMIC CONFIG ────────────────────────────────────
+      - name: Create config.yaml
+        run: |
+          cat > config.yaml << 'EOF'
+          roles:
+            - Windows Server Administrator
+            - VMware Administrator
+            - Backup Administrator
+            - Wintel Engineer
+            - Office 365 Administrator
+            - Systems Engineer
+          
+          locations:
+            - Navi Mumbai
+            - Mumbai
+            - Pune
+          
+          jobspy_sites:
+            - indeed
+            - linkedin
+            - google
+          
+          scraping:
+            results_per_query: 40
+            days_old: 7
+            concurrency: 6
+            batch_delay_min: 12
+            batch_delay_max: 18
+            max_retries: 3
+            retry_delay_base: 5
+          
+          filtering:
+            min_match_percent: 25
+            role_pause_threshold: 65
+            role_pause_window_days: 7
+          
+          email:
+            max_new_per_source: 80
+            max_recent_per_source: 100
+            recent_window_hours: 72
+          
+          cache:
+            enabled: true
+            ttl_hours: 6
+          
+          notifications:
+            email_enabled: true
+            slack_enabled: false
+            teams_enabled: false
+          
+          company_blacklist: []
+          company_whitelist: []
+          EOF
+
+      # ── 6. RUN JOB SCRAPER ────────────────────────────────────────────
+      - name: Run Job Scraper
+        env:
+          TZ: Asia/Kolkata
+          # Email SMTP credentials read from GitHub Secrets
+          EMAIL_USER: ${{ secrets.EMAIL_USER }}
+          EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: python search_jobs_v3.py --config config.yaml
+
+      # ── 7. COMMIT & PUSH SQLITE DATABASE ──────────────────────────────
+      - name: Commit Job Database Updates
+        run: |
+          set -e
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          
+          # Ensure directories exist
+          mkdir -p job_data/logs job_data/cache
+          
+          # Add database files
+          git add job_data/ || true
+          
+          # Commit and push if there are changes
+          if git diff --cached --quiet; then
+            echo "No new jobs or changes to database to commit."
+            exit 0
+          fi
+          
+          git commit -m "Update job database - $(date +'%Y-%m-%d %H:%M')"
+          git push
+      
+      # ── 8. UPLOAD RUN LOGS (FOR TROUBLESHOOTING) ─────────────────────
+      - name: Upload Run Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scraper-logs-${{ github.run_number }}
+          path: job_data/logs/
+          retention-days: 7
