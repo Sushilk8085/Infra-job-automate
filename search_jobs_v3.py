@@ -394,7 +394,8 @@ def supabase_upsert_jobs(
     client: "SupabaseClient",
     scraped: List[Dict],
     now: datetime,
-    logger: logging.Logger
+    logger: logging.Logger,
+    *, require_supabase: bool = False,
 ) -> List[Dict]:
     """
     Upsert jobs into Supabase using batch operations.
@@ -402,6 +403,8 @@ def supabase_upsert_jobs(
     Returns list of newly inserted jobs.
     """
     if not client:
+        if require_supabase:
+            raise RuntimeError("Persistent job storage is unavailable; no report sent.")
         logger.warning("Supabase unavailable — writing to SQLite fallback")
         return _sqlite_upsert_jobs(scraped, now)
 
@@ -411,6 +414,7 @@ def supabase_upsert_jobs(
 
     # Build rows list first
     rows_to_process = []
+    seen = set()
     for item in scraped:
         source  = item.get("source", "").strip()
         title   = item.get("title", "").strip()
@@ -420,17 +424,20 @@ def supabase_upsert_jobs(
             continue
         if not job_id:
             job_id = stable_job_id(source, title, company, item.get("link", ""))
+        key = (source, job_id)
+        if key in seen:
+            continue
+        seen.add(key)
         rows_to_process.append((source, job_id, title, company, item))
 
     # --- Step 1: bulk-fetch existing job_ids to avoid N×2 round trips ---
     existing_keys: set = set()
     try:
-        all_ids = [r[1] for r in rows_to_process]
-        if all_ids:
-            # Supabase supports .in_() filter
+        all_ids = list(dict.fromkeys(r[1] for r in rows_to_process))
+        for i in range(0, len(all_ids), 100):
             res = client.table("jobs").select("source,job_id") \
-                .in_("job_id", all_ids[:500]).execute()
-            existing_keys = {(r["source"], r["job_id"]) for r in (res.data or [])}
+                .in_("job_id", all_ids[i:i + 100]).execute()
+            existing_keys.update((r["source"], r["job_id"]) for r in (res.data or []))
     except Exception as e:
         logger.warning(f"Supabase bulk-fetch check failed ({e}) — falling back to per-row upsert")
         existing_keys = None  # signal: use per-row fallback
@@ -515,7 +522,10 @@ def supabase_upsert_jobs(
     if errors:
         logger.warning(f"Supabase: {errors} upsert errors total — check SUPABASE_URL/key")
 
-    # Always mirror to SQLite so data isn't lost if Supabase had errors
+    if errors and require_supabase:
+        raise RuntimeError("Persistent job writes failed; no report sent.")
+
+    # Mirror to SQLite in local mode so data isn't lost if Supabase had errors
     if errors > 0:
         logger.info("Mirroring scraped jobs to SQLite fallback due to Supabase errors")
         _sqlite_upsert_jobs(scraped, now)
@@ -1321,6 +1331,8 @@ def parse_args():
     p.add_argument('--test',        action='store_true', help='Test mode: 1 role × 1 loc × 1 site')
     p.add_argument('--verbose',     action='store_true', help='Enable DEBUG logging')
     p.add_argument('--export-json', type=str,    help='Export results to JSON file')
+    p.add_argument('--require-supabase', action='store_true',
+                   help='Stop before sending a report if persistent storage is unavailable')
     return p.parse_args()
 
 
@@ -1366,6 +1378,14 @@ def main():
             "Using SQLite fallback for this run."
         )
     supabase = get_supabase_client()
+    if args.require_supabase:
+        try:
+            if supabase is None:
+                raise RuntimeError('No Supabase client')
+            supabase.table('jobs').select('job_id').limit(1).execute()
+        except Exception:
+            logger.error('Persistent job storage unavailable. Check Supabase secrets and schema; no report sent.')
+            raise SystemExit(1) from None
     if supabase:
         logger.info("Supabase connected OK")
         supabase_sync_role_state(supabase, ROLE_STATE_FILE, logger)
@@ -1401,7 +1421,8 @@ def main():
 
     # ── PRIORITY 1: SUPABASE UPSERT ────────────────────────────────────────
     if supabase:
-        new_items    = supabase_upsert_jobs(supabase, scraped_all, run_now, logger)
+        new_items    = supabase_upsert_jobs(supabase, scraped_all, run_now, logger,
+                                            require_supabase=args.require_supabase)
         recent_items = supabase_get_recent_jobs(
             supabase,
             config.get('email', 'recent_window_hours', default=72),
