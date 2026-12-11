@@ -28,6 +28,8 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from github_digest_state import GitHubDigestState
+from portal_sources import WIN, ats_posting_link, clean_link, collect_alerts, collect_feeds, l2_keyword_coverage, suitable
 import smtplib
 
 # ── OPTIONAL IMPORTS ─────────────────────────────────────────────────────────
@@ -95,7 +97,9 @@ def setup_logging(log_file: str) -> logging.Logger:
     """
     logger = logging.getLogger("job_intelligence")
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
 
     fmt = logging.Formatter(
         "%(asctime)s | %(levelname)-8s | %(message)s",
@@ -394,7 +398,8 @@ def supabase_upsert_jobs(
     client: "SupabaseClient",
     scraped: List[Dict],
     now: datetime,
-    logger: logging.Logger
+    logger: logging.Logger,
+    *, require_supabase: bool = False,
 ) -> List[Dict]:
     """
     Upsert jobs into Supabase using batch operations.
@@ -402,6 +407,8 @@ def supabase_upsert_jobs(
     Returns list of newly inserted jobs.
     """
     if not client:
+        if require_supabase:
+            raise RuntimeError("Persistent job storage is unavailable; no report sent.")
         logger.warning("Supabase unavailable — writing to SQLite fallback")
         return _sqlite_upsert_jobs(scraped, now)
 
@@ -411,6 +418,7 @@ def supabase_upsert_jobs(
 
     # Build rows list first
     rows_to_process = []
+    seen = set()
     for item in scraped:
         source  = item.get("source", "").strip()
         title   = item.get("title", "").strip()
@@ -420,17 +428,20 @@ def supabase_upsert_jobs(
             continue
         if not job_id:
             job_id = stable_job_id(source, title, company, item.get("link", ""))
+        key = (source, job_id)
+        if key in seen:
+            continue
+        seen.add(key)
         rows_to_process.append((source, job_id, title, company, item))
 
     # --- Step 1: bulk-fetch existing job_ids to avoid N×2 round trips ---
     existing_keys: set = set()
     try:
-        all_ids = [r[1] for r in rows_to_process]
-        if all_ids:
-            # Supabase supports .in_() filter
+        all_ids = list(dict.fromkeys(r[1] for r in rows_to_process))
+        for i in range(0, len(all_ids), 100):
             res = client.table("jobs").select("source,job_id") \
-                .in_("job_id", all_ids[:500]).execute()
-            existing_keys = {(r["source"], r["job_id"]) for r in (res.data or [])}
+                .in_("job_id", all_ids[i:i + 100]).execute()
+            existing_keys.update((r["source"], r["job_id"]) for r in (res.data or []))
     except Exception as e:
         logger.warning(f"Supabase bulk-fetch check failed ({e}) — falling back to per-row upsert")
         existing_keys = None  # signal: use per-row fallback
@@ -515,7 +526,10 @@ def supabase_upsert_jobs(
     if errors:
         logger.warning(f"Supabase: {errors} upsert errors total — check SUPABASE_URL/key")
 
-    # Always mirror to SQLite so data isn't lost if Supabase had errors
+    if errors and require_supabase:
+        raise RuntimeError("Persistent job writes failed; no report sent.")
+
+    # Mirror to SQLite in local mode so data isn't lost if Supabase had errors
     if errors > 0:
         logger.info("Mirroring scraped jobs to SQLite fallback due to Supabase errors")
         _sqlite_upsert_jobs(scraped, now)
@@ -1134,12 +1148,19 @@ def process_jobspy_results(rows: List[Dict], site: str, location: str, config: C
                 continue
         if not title or len(title) < 3:
             continue
+        if config.get("portal_sources", "l2_wintel_only", default=False):
+            actual_location = str(r.get("location") or "").strip()
+            if not suitable(title, desc, actual_location):
+                continue
         if is_blocked_title(title):
             continue
-        if not is_relevant_windows_or_vmware(title, desc):
+        if not (is_relevant_windows_or_vmware(title, desc) or
+                (config.get("portal_sources", "l2_wintel_only", default=False) and WIN.search(title))):
             continue
 
-        match_pct = bucket_match_percent(title, desc)
+        match_pct = (l2_keyword_coverage(title, desc)
+                     if config.get("portal_sources", "l2_wintel_only", default=False)
+                     else bucket_match_percent(title, desc))
         if match_pct < min_match:
             continue
 
@@ -1315,12 +1336,17 @@ def parse_args():
     p.add_argument('--locations',   nargs='+',   help='Override locations to search')
     p.add_argument('--days',        type=int,    help='Lookback days for job postings')
     p.add_argument('--concurrency', type=int,    help='Parallel scraping workers')
+    p.add_argument('--portal-only', action='store_true', help='Only use official portal feeds and configured alerts')
     p.add_argument('--no-email',    action='store_true', help='Skip sending email report')
     p.add_argument('--no-cache',    action='store_true', help='Disable response caching')
     p.add_argument('--no-claude',   action='store_true', help='Skip Claude AI scoring')
     p.add_argument('--test',        action='store_true', help='Test mode: 1 role × 1 loc × 1 site')
     p.add_argument('--verbose',     action='store_true', help='Enable DEBUG logging')
     p.add_argument('--export-json', type=str,    help='Export results to JSON file')
+    p.add_argument('--github-state', action='store_true',
+                   help='Restore and publish SQLite job history on the private GitHub state branch')
+    p.add_argument('--require-supabase', action='store_true',
+                   help='Stop before sending a report if persistent storage is unavailable')
     return p.parse_args()
 
 
@@ -1355,21 +1381,39 @@ def main():
     logger.info("║     JOB INTELLIGENCE v3.0  (Upgraded)            ║")
     logger.info("╚══════════════════════════════════════════════════╝")
 
+    github_state = None
+    if args.github_state:
+        if args.require_supabase:
+            raise SystemExit("Select only one persistent storage backend")
+        if not args.no_email and not validate_environment():
+            raise SystemExit("Email configuration failed; digest state was not changed")
+        github_state = GitHubDigestState(SQLITE_DB_FILE)
+        restored = github_state.restore()
+        logger.info("GitHub job history: %s", "restored" if restored else "first run")
+
     # ── Supabase (Priority 1) ──────────────────────────────────────────────
     _supa_url = (os.getenv("SUPABASE_URL") or "").strip()
     _supa_key = (os.getenv("SUPABASE_SERVICE_KEY") or "").strip()
-    if not _supa_url or not _supa_key:
+    if not github_state and (not _supa_url or not _supa_key):
         logger.warning("SUPABASE_URL or SUPABASE_SERVICE_KEY not set — using SQLite fallback")
-    elif not _validate_supabase_url(_supa_url):
+    elif not github_state and not _validate_supabase_url(_supa_url):
         logger.warning(
             "Supabase host unreachable (DNS). Check SUPABASE_URL secret value. "
             "Using SQLite fallback for this run."
         )
-    supabase = get_supabase_client()
+    supabase = None if github_state else get_supabase_client()
+    if args.require_supabase:
+        try:
+            if supabase is None:
+                raise RuntimeError('No Supabase client')
+            supabase.table('jobs').select('job_id').limit(1).execute()
+        except Exception:
+            logger.error('Persistent job storage unavailable. Check Supabase secrets and schema; no report sent.')
+            raise SystemExit(1) from None
     if supabase:
         logger.info("Supabase connected OK")
         supabase_sync_role_state(supabase, ROLE_STATE_FILE, logger)
-    else:
+    elif not github_state:
         logger.warning("Running with SQLite fallback — jobs saved to job_data/jobs_fallback.db")
 
     # ── Times & roles ──────────────────────────────────────────────────────
@@ -1392,7 +1436,29 @@ def main():
         sites        = sites[:1]
 
     # ── SCRAPE ─────────────────────────────────────────────────────────────
-    scraped_all = run_jobspy_parallel(active_roles, locations, sites, config, logger, metrics)
+    scraped_all = [] if args.portal_only else run_jobspy_parallel(active_roles, locations, sites, config, logger, metrics)
+    if args.portal_only or (not args.test and config.get("portal_sources", "enabled", default=False)):
+        from itertools import chain
+        def portal_link_key(link):
+            return clean_link(link) or ats_posting_link(link)
+
+        seen_links = {portal_link_key(j.get("link")) for j in scraped_all}
+        seen_links.discard("")
+        for portal, row, location in chain(collect_feeds(logger), collect_alerts(logger, config.get("scraping", "days_old", default=7))):
+            link = row["job_url"]
+            key = portal_link_key(link)
+            if not key and not link and portal == "naukri" and row.get("id", "").startswith("naukri-review-"):
+                key = row["id"]
+            if not key or key in seen_links:
+                continue
+            normalized = process_jobspy_results([row], portal, location, config)
+            if normalized:
+                item = normalized[0]
+                item["source"] = f"Portal-{portal}"
+                if not row.get("description"):
+                    item["opening_priority"] = min(item["opening_priority"], 55)
+                scraped_all.append(item)
+                seen_links.add(key)
 
     # ── PRIORITY 5: CLAUDE AI SCORING ──────────────────────────────────────
     if scraped_all:
@@ -1401,7 +1467,8 @@ def main():
 
     # ── PRIORITY 1: SUPABASE UPSERT ────────────────────────────────────────
     if supabase:
-        new_items    = supabase_upsert_jobs(supabase, scraped_all, run_now, logger)
+        new_items    = supabase_upsert_jobs(supabase, scraped_all, run_now, logger,
+                                            require_supabase=args.require_supabase)
         recent_items = supabase_get_recent_jobs(
             supabase,
             config.get('email', 'recent_window_hours', default=72),
@@ -1417,7 +1484,13 @@ def main():
         # If SQLite also has nothing (first run), use scraped_all so email still works
         if not recent_items:
             recent_items = scraped_all
-        logger.info(f"SQLite fallback: {len(new_items)} new, {len(recent_items)} recent")
+        logger.info("%s: %d new, %d recent", "GitHub-backed SQLite" if github_state else "SQLite fallback",
+                    len(new_items), len(recent_items))
+
+    if github_state:
+        # Save first so a lost runner or a failed DB push cannot send a repeat.
+        github_state.publish()
+        logger.info("GitHub job history saved before email")
 
     metrics['new_jobs_added'] = len(new_items)
     metrics['jobs_scraped']   = len(scraped_all)
@@ -1455,6 +1528,8 @@ def main():
             metrics['emails_sent'] = 1
         except Exception as e:
             logger.error(f"Email failed: {sanitize_for_logging(str(e))}")
+            if github_state:
+                return 1
 
     # ── LOG METRICS TO SUPABASE ────────────────────────────────────────────
     duration = time.time() - start_time

@@ -2,6 +2,8 @@
 
 An intelligent job scraping and notification system for Windows Server and VMware infrastructure roles.
 
+For the active L2 Wintel draft, see [Job sources and alert setup](PORTAL_SOURCES.md).
+
 ## 🚀 Features
 
 ### Core Features
