@@ -323,10 +323,12 @@ def alert_jobs(message):
                 yield source, row, location
 
 
-def collect_alerts(logger, days=7):
+def collect_alerts(logger, days=7, *, strict=False):
     """Opt in only with a dedicated alerts mailbox. Read-only IMAP, no portal login."""
     credentials = os.getenv("PORTAL_ALERTS_EMAIL"), os.getenv("PORTAL_ALERTS_APP_PASSWORD")
     if not all(credentials):
+        if strict:
+            raise RuntimeError("Dedicated alert inbox secrets are missing")
         logger.info("Job alert mailbox not configured; public sources only")
         return
     try:
@@ -349,6 +351,8 @@ def collect_alerts(logger, days=7):
                         except (LookupError, ValueError, TypeError):
                             continue
     except (OSError, imaplib.IMAP4.error, ValueError):
+        if strict:
+            raise RuntimeError("Dedicated alert inbox could not be read") from None
         logger.warning("Job alert mailbox unavailable; continuing with public sources")
 
 def l2_keyword_coverage(title, description):

@@ -3,13 +3,59 @@ name: Daily L2 Windows and Wintel Job Digest
 on:
   schedule:
     - cron: '30 3 * * *'   # Runs daily at 9:00 AM IST (3:30 AM UTC)
-  workflow_dispatch:      # Allows running manually from the Actions tab
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Preview runs tests; mailbox-check reads alert inbox only; deliver sends the digest
+        type: choice
+        options:
+          - preview
+          - mailbox-check
+          - deliver
+        default: preview
+        required: true
 
 permissions:
   contents: read
 
 jobs:
+  preview:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode != 'deliver'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test two fresh runs without SMTP
+        if: inputs.mode == 'preview'
+        run: |
+          python -m pip install pyyaml
+          python -m unittest -v test_portal_sources test_github_digest_state
+      - name: Verify dedicated alert inbox (no email or DB writes)
+        if: inputs.mode == 'mailbox-check' && github.event.repository.private
+        env:
+          PORTAL_ALERTS_EMAIL: ${{ secrets.PORTAL_ALERTS_EMAIL }}
+          PORTAL_ALERTS_APP_PASSWORD: ${{ secrets.PORTAL_ALERTS_APP_PASSWORD }}
+        run: |
+          python - <<'PYBLOCK'
+          import logging
+          from collections import Counter
+          from portal_sources import collect_alerts
+          counts = Counter(portal for portal, _, _ in collect_alerts(logging.getLogger(), strict=True))
+          print("Naukri leads passing the filter:", counts.get("naukri", 0))
+          PYBLOCK
+
   scrape-and-report:
+    if: github.event.repository.private && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.mode == 'deliver')
+    permissions:
+      contents: write
+    concurrency:
+      group: persist-job-digest-history
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -19,7 +65,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          persist-credentials: false
+          persist-credentials: true
 
       # ── 2. SET UP PYTHON ──────────────────────────────────────────────
       - name: Set up Python 3.11
@@ -107,9 +153,7 @@ jobs:
           # Optional dedicated alert mailbox, not your primary email account.
           PORTAL_ALERTS_EMAIL: ${{ secrets.PORTAL_ALERTS_EMAIL }}
           PORTAL_ALERTS_APP_PASSWORD: ${{ secrets.PORTAL_ALERTS_APP_PASSWORD }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python search_jobs_v3.py --config config.yaml --require-supabase --no-claude
+        run: python search_jobs_v3.py --config config.yaml --github-state --no-claude
 
       # ── 7. UPLOAD RUN LOGS (FOR TROUBLESHOOTING) ─────────────────────
       - name: Upload Run Logs

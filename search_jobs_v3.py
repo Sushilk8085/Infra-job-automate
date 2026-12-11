@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from github_digest_state import GitHubDigestState
 from portal_sources import WIN, ats_posting_link, clean_link, collect_alerts, collect_feeds, l2_keyword_coverage, suitable
 import smtplib
 
@@ -96,7 +97,9 @@ def setup_logging(log_file: str) -> logging.Logger:
     """
     logger = logging.getLogger("job_intelligence")
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
 
     fmt = logging.Formatter(
         "%(asctime)s | %(levelname)-8s | %(message)s",
@@ -1340,6 +1343,8 @@ def parse_args():
     p.add_argument('--test',        action='store_true', help='Test mode: 1 role × 1 loc × 1 site')
     p.add_argument('--verbose',     action='store_true', help='Enable DEBUG logging')
     p.add_argument('--export-json', type=str,    help='Export results to JSON file')
+    p.add_argument('--github-state', action='store_true',
+                   help='Restore and publish SQLite job history on the private GitHub state branch')
     p.add_argument('--require-supabase', action='store_true',
                    help='Stop before sending a report if persistent storage is unavailable')
     return p.parse_args()
@@ -1376,17 +1381,27 @@ def main():
     logger.info("║     JOB INTELLIGENCE v3.0  (Upgraded)            ║")
     logger.info("╚══════════════════════════════════════════════════╝")
 
+    github_state = None
+    if args.github_state:
+        if args.require_supabase:
+            raise SystemExit("Select only one persistent storage backend")
+        if not args.no_email and not validate_environment():
+            raise SystemExit("Email configuration failed; digest state was not changed")
+        github_state = GitHubDigestState(SQLITE_DB_FILE)
+        restored = github_state.restore()
+        logger.info("GitHub job history: %s", "restored" if restored else "first run")
+
     # ── Supabase (Priority 1) ──────────────────────────────────────────────
     _supa_url = (os.getenv("SUPABASE_URL") or "").strip()
     _supa_key = (os.getenv("SUPABASE_SERVICE_KEY") or "").strip()
-    if not _supa_url or not _supa_key:
+    if not github_state and (not _supa_url or not _supa_key):
         logger.warning("SUPABASE_URL or SUPABASE_SERVICE_KEY not set — using SQLite fallback")
-    elif not _validate_supabase_url(_supa_url):
+    elif not github_state and not _validate_supabase_url(_supa_url):
         logger.warning(
             "Supabase host unreachable (DNS). Check SUPABASE_URL secret value. "
             "Using SQLite fallback for this run."
         )
-    supabase = get_supabase_client()
+    supabase = None if github_state else get_supabase_client()
     if args.require_supabase:
         try:
             if supabase is None:
@@ -1398,7 +1413,7 @@ def main():
     if supabase:
         logger.info("Supabase connected OK")
         supabase_sync_role_state(supabase, ROLE_STATE_FILE, logger)
-    else:
+    elif not github_state:
         logger.warning("Running with SQLite fallback — jobs saved to job_data/jobs_fallback.db")
 
     # ── Times & roles ──────────────────────────────────────────────────────
@@ -1469,7 +1484,13 @@ def main():
         # If SQLite also has nothing (first run), use scraped_all so email still works
         if not recent_items:
             recent_items = scraped_all
-        logger.info(f"SQLite fallback: {len(new_items)} new, {len(recent_items)} recent")
+        logger.info("%s: %d new, %d recent", "GitHub-backed SQLite" if github_state else "SQLite fallback",
+                    len(new_items), len(recent_items))
+
+    if github_state:
+        # Save first so a lost runner or a failed DB push cannot send a repeat.
+        github_state.publish()
+        logger.info("GitHub job history saved before email")
 
     metrics['new_jobs_added'] = len(new_items)
     metrics['jobs_scraped']   = len(scraped_all)
@@ -1507,6 +1528,8 @@ def main():
             metrics['emails_sent'] = 1
         except Exception as e:
             logger.error(f"Email failed: {sanitize_for_logging(str(e))}")
+            if github_state:
+                return 1
 
     # ── LOG METRICS TO SUPABASE ────────────────────────────────────────────
     duration = time.time() - start_time
