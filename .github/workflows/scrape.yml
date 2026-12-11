@@ -1,4 +1,4 @@
-name: Daily Job Scraper (Friend F - Wintel, VMware & NetApp Backup)
+name: Daily L2 Windows and Wintel Job Digest
 
 on:
   schedule:
@@ -45,17 +45,15 @@ jobs:
         run: |
           cat > config.yaml << 'EOF'
           roles:
-            - Windows Server Administrator
-            - VMware Administrator
-            - Backup Administrator
-            - Wintel Engineer
-            - Office 365 Administrator
-            - Systems Engineer
+            - Windows Server Administrator L2
+            - Wintel Engineer L2
+            - Active Directory L2
+            - Windows Infrastructure Support Engineer
           
           locations:
             - Navi Mumbai
             - Mumbai
-            - Pune
+            - India Remote
           
           jobspy_sites:
             - indeed
@@ -71,6 +69,10 @@ jobs:
             max_retries: 3
             retry_delay_base: 5
           
+          portal_sources:
+            enabled: true
+            l2_wintel_only: true
+
           filtering:
             min_match_percent: 25
             role_pause_threshold: 65
@@ -102,9 +104,12 @@ jobs:
           EMAIL_USER: ${{ secrets.EMAIL_USER }}
           EMAIL_PASS: ${{ secrets.EMAIL_PASS }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          # Optional dedicated alert mailbox, not your primary email account.
+          PORTAL_ALERTS_EMAIL: ${{ secrets.PORTAL_ALERTS_EMAIL }}
+          PORTAL_ALERTS_APP_PASSWORD: ${{ secrets.PORTAL_ALERTS_APP_PASSWORD }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: python search_jobs_v3.py --config config.yaml --require-supabase
+        run: python search_jobs_v3.py --config config.yaml --require-supabase --no-claude
 
       # ── 7. UPLOAD RUN LOGS (FOR TROUBLESHOOTING) ─────────────────────
       - name: Upload Run Logs

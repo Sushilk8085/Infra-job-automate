@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from portal_sources import clean_link, collect_alerts, collect_feeds, l2_keyword_coverage, suitable
 import smtplib
 
 # ── OPTIONAL IMPORTS ─────────────────────────────────────────────────────────
@@ -1144,12 +1145,18 @@ def process_jobspy_results(rows: List[Dict], site: str, location: str, config: C
                 continue
         if not title or len(title) < 3:
             continue
+        if config.get("portal_sources", "l2_wintel_only", default=False):
+            actual_location = str(r.get("location") or "").strip()
+            if not suitable(title, desc, actual_location):
+                continue
         if is_blocked_title(title):
             continue
         if not is_relevant_windows_or_vmware(title, desc):
             continue
 
-        match_pct = bucket_match_percent(title, desc)
+        match_pct = (l2_keyword_coverage(title, desc)
+                     if config.get("portal_sources", "l2_wintel_only", default=False)
+                     else bucket_match_percent(title, desc))
         if match_pct < min_match:
             continue
 
@@ -1325,6 +1332,7 @@ def parse_args():
     p.add_argument('--locations',   nargs='+',   help='Override locations to search')
     p.add_argument('--days',        type=int,    help='Lookback days for job postings')
     p.add_argument('--concurrency', type=int,    help='Parallel scraping workers')
+    p.add_argument('--portal-only', action='store_true', help='Only use official portal feeds and configured alerts')
     p.add_argument('--no-email',    action='store_true', help='Skip sending email report')
     p.add_argument('--no-cache',    action='store_true', help='Disable response caching')
     p.add_argument('--no-claude',   action='store_true', help='Skip Claude AI scoring')
@@ -1412,7 +1420,23 @@ def main():
         sites        = sites[:1]
 
     # ── SCRAPE ─────────────────────────────────────────────────────────────
-    scraped_all = run_jobspy_parallel(active_roles, locations, sites, config, logger, metrics)
+    scraped_all = [] if args.portal_only else run_jobspy_parallel(active_roles, locations, sites, config, logger, metrics)
+    if args.portal_only or (not args.test and config.get("portal_sources", "enabled", default=False)):
+        from itertools import chain
+        seen_links = {clean_link(j.get("link")) for j in scraped_all}
+        for portal, row, location in chain(collect_feeds(logger), collect_alerts(logger, config.get("scraping", "days_old", default=7))):
+            link = row["job_url"]
+            key = clean_link(link)
+            if not link or key in seen_links:
+                continue
+            normalized = process_jobspy_results([row], portal, location, config)
+            if normalized:
+                item = normalized[0]
+                item["source"] = f"Portal-{portal}"
+                if not row.get("description"):
+                    item["opening_priority"] = min(item["opening_priority"], 55)
+                scraped_all.append(item)
+                seen_links.add(key)
 
     # ── PRIORITY 5: CLAUDE AI SCORING ──────────────────────────────────────
     if scraped_all:
