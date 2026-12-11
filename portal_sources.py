@@ -1,4 +1,5 @@
 """Public job feeds and optional dedicated mailbox intake for L2 Wintel."""
+import hashlib
 import imaplib
 import json
 import os
@@ -7,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr, parsedate_to_datetime
+from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
@@ -27,7 +29,7 @@ DOMAINS = {
     "workingnomads": ("workingnomads.com", r"/(?:job/go/\d|jobs/[^/?]+)"),
     "weworkremotely": ("weworkremotely.com", r"/remote-jobs/"),
 }
-WIN = re.compile(r"\b(?:wintel|windows\s+(?:server|infrastructure|support|(?:systems?\s+)?(?:admin\w*|engineer))|active directory)\b", re.I)
+WIN = re.compile(r"\b(?:wintel|windows\s+(?:server|infrastructure|support|management|ad|(?:systems?\s+)?(?:admin\w*|engineer))|active directory)\b", re.I)
 VM = re.compile(r"\b(?:vmware|vsphere|esxi|vcenter)\b", re.I)
 FAMILY = re.compile(r"\b(?:windows|wintel|active directory|vmware|virtuali[sz]ation|systems?|sysadmin|server|infrastructure|technical support|it support)\b", re.I)
 BLOCK = re.compile(r"\b(?:l\s*[13]|level\s*[13]|tier\s*[13]|l2\s*[/&-]\s*3|architect|lead|manager|director|security analyst|bilingual|data cent(?:er|re) (?:ops|operations|technician)|linux admin|devops|sre|network admin|desktop support|storage admin|backup admin)\b", re.I)
@@ -46,6 +48,16 @@ ATS_LINKS = {
     "jobs.eu.lever.co": r"/[a-z0-9_-]+/[a-f0-9-]{36}",
     "jobs.ashbyhq.com": r"/[a-z0-9_-]+/[a-f0-9-]{36}",
 }
+NAUKRI_ALERT_SENDERS = {"naukrialerts@naukri.com", "naukrialerts@jobs.naukri.com"}
+NAUKRI_ALERT_SUBJECT = re.compile(r"\b(?:urgently hiring for|check out jobs applied by other)\b", re.I)
+# Only the title anchor and adjacent visible table cells in the observed alert
+# template are read. The /jd/ token and query never leave this routine.
+NAUKRI_TITLE_ANCHOR = re.compile(
+    r"""<a\b[^>]*?\bhref\s*=\s*(["'])(https://www\.naukri\.com/jd/[^"'<>\s]+)\1[^>]*>\s*([^<>]{1,200})</a\s*>""",
+    re.I,
+)
+NAUKRI_TEXT_CELL = re.compile(r"<td\b([^<>]{0,900})>\s*([^<>]{1,220})</td\s*>", re.I)
+NAUKRI_LOCATION_CELL = re.compile(r"""\bclass\s*=\s*(["'])cart_subheading\1""", re.I)
 MAX_BYTES = 6 * 1024 * 1024
 
 
@@ -248,19 +260,54 @@ def collect_feeds(logger):
         logger.warning("GitHub JobAlfred India feed unavailable; continuing with other sources")
 
 
+def visible_alert_field(value, limit):
+    text = " ".join(unescape(value).split())
+    if not 2 <= len(text) <= limit or not any(c.isalpha() for c in text):
+        return ""
+    if any(c in text for c in '<>') or re.search(r"(?i)https?://|www\.", text):
+        return ""
+    return text
+
+
+def naukri_review_jobs(html):
+    """Represent opaque alert cards as text leads; do not produce an Apply URL."""
+    anchors = list(NAUKRI_TITLE_ANCHOR.finditer(html))
+    for i, m in enumerate(anchors):
+        title = visible_alert_field(m[3], 170)
+        end = min(m.end() + 4500, anchors[i + 1].start() if i + 1 < len(anchors) else len(html))
+        company, region = "", ""
+        for cell in NAUKRI_TEXT_CELL.finditer(html, m.end(), end):
+            if NAUKRI_LOCATION_CELL.search(cell[1]):
+                region = visible_alert_field(cell[2], 100)
+                break
+            if not company:
+                company = visible_alert_field(cell[2], 100)
+        if not (title and company and region and suitable(title, region=region)):
+            continue
+        identity = "\0".join(x.casefold() for x in (title, company, region))
+        job_id = "naukri-review-" + hashlib.sha256(identity.encode()).hexdigest()[:20]
+        yield {"title": title, "company": company, "location": region, "job_url": "",
+               "description": "", "id": job_id}, f"{region} | Verify manually on Naukri"
+
+
 def alert_jobs(message):
     """Return public posting links only. Never follow email tracking/redirect links."""
     sender = parseaddr(message.get("From", ""))[1].lower()
     address = sender.rsplit("@", 1)
     source = source_for_host(address[-1]) if len(address) == 2 else None
     subject = str(message.get("Subject", ""))
-    if not source or not ALERT_SUBJECT.search(subject) or NON_JOB_ALERT.search(subject):
+    is_naukri_alert = sender in NAUKRI_ALERT_SENDERS
+    approved_subject = ALERT_SUBJECT.search(subject) or (is_naukri_alert and NAUKRI_ALERT_SUBJECT.search(subject))
+    if not source or not approved_subject or NON_JOB_ALERT.search(subject):
         return
     body = message.get_body(preferencelist=("html",))
     if not body:
         return
+    html = body.get_content()
+    if not isinstance(html, str) or len(html) > MAX_BYTES:
+        return
     p = JobHTML()
-    p.feed(body.get_content())
+    p.feed(html)
     seen = set()
     for href, label in p.links:
         link = clean_link(href, source)
@@ -269,6 +316,11 @@ def alert_jobs(message):
         seen.add(link)
         # The alert arrival date is not the employer's posting date.
         yield source, {"title": label, "job_url": link, "description": ""}, "Job alert — verify location, shift and notice"
+    if is_naukri_alert:
+        for row, location in naukri_review_jobs(html):
+            if row["id"] not in seen:
+                seen.add(row["id"])
+                yield source, row, location
 
 
 def collect_alerts(logger, days=7):

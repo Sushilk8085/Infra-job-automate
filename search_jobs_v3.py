@@ -1432,6 +1432,8 @@ def main():
         for portal, row, location in chain(collect_feeds(logger), collect_alerts(logger, config.get("scraping", "days_old", default=7))):
             link = row["job_url"]
             key = portal_link_key(link)
+            if not key and not link and portal == "naukri" and row.get("id", "").startswith("naukri-review-"):
+                key = row["id"]
             if not key or key in seen_links:
                 continue
             normalized = process_jobspy_results([row], portal, location, config)

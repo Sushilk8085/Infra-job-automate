@@ -54,3 +54,16 @@ do not add a duplicate wrapper. Other GitHub references such as
 [Career Page Job Monitor](https://github.com/udaninn/career-page-job-monitor)
 were considered but not installed: they require building and maintaining a
 company board list, rather than providing the ready-to-read India feed.
+
+### Naukri alert cards with non-public links
+
+The dedicated mailbox intake also recognizes the observed “Urgently hiring for”
+and “Check out jobs applied by other” templates from the two allowlisted Naukri
+alert addresses. Cards with a `/jd/` URL are read as **manual review leads**:
+title, employer text as shown (it may be truncated) and location only. The URL,
+query, tracking token, recipient data and email contents are not copied into
+digest rows. No request to the job URL is made, and there is no Apply button.
+Look up the title and employer on Naukri or the employer's careers page.
+A repeat title/employer/location in the same source is de-duplicated; similarly
+named vacancies can collapse until their public links are verified.
+A lead is not proof of an open posting, shift, notice acceptance or posting date.

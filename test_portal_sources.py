@@ -101,6 +101,70 @@ class Sources(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(p.jobalfred_rows(india_feed([], licence="unknown")))
 
+    def test_naukri_card_is_manual_and_deduplicated(self):
+        def card(title, company, where, opaque="fixture-only?uid=redacted"):
+            return (f'<table><tr><td><a href="https://www.naukri.com/jd/{opaque}">'
+                    f'{title}</a></td></tr><tr><td>{company}</td></tr>'
+                    f'<tr><td class="cart_subheading">{where}</td></tr></table>')
+        title = "Windows Management - System Administrator"
+        good = card(title, "Example Systems", "Mumbai, Hyderabad")
+        same = card(title, "Example Systems", "Mumbai, Hyderabad", "different-token?uid=redacted")
+        html = (good + same + card("Wintel L3", "Excluded", "Mumbai")
+                + card("Wintel L2", "Outside target", "Pune")
+                + card("Wintel L2", "Unknown eligibility", "Remote")
+                + card("Wintel L2", "Missing location", ""))
+        message = EmailMessage()
+        message["From"] = "Naukri <naukrialerts@naukri.com>"
+        message["Subject"] = "Example, Urgently hiring for Windows System Administrator"
+        message.set_content(html, subtype="html")
+        jobs = list(p.alert_jobs(message))
+        self.assertEqual(len(jobs), 1)
+        source, row, location = jobs[0]
+        self.assertEqual((source, row["title"], row["company"], row["job_url"]),
+                         ("naukri", title, "Example Systems", ""))
+        self.assertIn("Verify manually on Naukri", location)
+        self.assertNotIn("date_posted", row)
+        self.assertNotIn("redacted", repr(row))
+        message.replace_header("Subject", "Check out jobs applied by other Windows Server Administrator")
+        self.assertEqual(list(p.alert_jobs(message))[0][1]["id"], row["id"])
+        for subject in ("Your verification code", "You applied to a role", "Interview invitation"):
+            message.replace_header("Subject", subject)
+            self.assertEqual(list(p.alert_jobs(message)), [])
+        message.replace_header("Subject", "Urgently hiring for Windows Administrator")
+        message.replace_header("From", "Recruiter <someone@naukri.com>")
+        self.assertEqual(list(p.alert_jobs(message)), [])
+
+    def test_naukri_manual_lead_in_digest_without_apply_url(self):
+        message = EmailMessage()
+        message["From"] = "naukrialerts@jobs.naukri.com"
+        message["Subject"] = "Check out jobs applied by other Windows Server Administrator"
+        message.set_content(
+            '<a href="https://www.naukri.com/jd/fixture?token=private">Windows Server Administrator L2</a>'
+            '<td>Example Systems</td><td class="cart_subheading">Navi Mumbai</td>', subtype="html")
+        previous = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.chdir(tmp)
+                with open("config.yaml", "w") as f:
+                    f.write("portal_sources:\n  l2_wintel_only: true\n")
+                with patch.object(app, "get_supabase_client", return_value=None), \
+                     patch.object(app, "collect_feeds", return_value=[]), \
+                     patch.object(app, "collect_alerts", side_effect=lambda *_: p.alert_jobs(message)), \
+                     patch.object(app, "run_jobspy_parallel", side_effect=AssertionError("JobSpy called")), \
+                     patch.object(app.sys, "argv", ["search_jobs_v3.py","--config","config.yaml","--portal-only",
+                                                    "--no-email","--no-claude","--export-json","result.json"]):
+                    for expected in (1, 0):
+                        self.assertEqual(app.main(), 0)
+                        with open("result.json") as f:
+                            jobs = json.load(f)["new_jobs"]
+                        self.assertEqual(len(jobs), expected)
+                        if jobs:
+                            self.assertEqual(jobs[0]["link"], "")
+                            self.assertIn("Verify manually on Naukri", jobs[0]["location_query"])
+                            self.assertNotIn("token=private", repr(jobs))
+            finally:
+                os.chdir(previous)
+
     def test_two_identical_cli_passes_no_mail(self):
         previous = os.getcwd()
         with tempfile.TemporaryDirectory() as tmp:
