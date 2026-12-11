@@ -22,6 +22,8 @@ class Sources(unittest.TestCase):
         self.assertFalse(p.suitable("Wintel Engineer", "", "APAC", public_remote=True))
         self.assertFalse(p.suitable("Wintel Engineer", "India not eligible", "Worldwide", public_remote=True))
         self.assertFalse(p.suitable("Wintel Engineer", "night shift", "Mumbai"))
+        self.assertFalse(p.suitable("Wintel L2", "Provide L2/L3 support", "Mumbai"))
+        self.assertTrue(p.suitable("Wintel L2", "Escalate to L3", "Mumbai"))
         self.assertFalse(p.suitable("Wintel Engineer", "must join within 30 days", "Mumbai"))
 
     def test_portal_url_and_email(self):

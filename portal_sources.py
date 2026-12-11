@@ -28,7 +28,7 @@ DOMAINS = {
 WIN = re.compile(r"\b(?:wintel|windows\s+(?:server|admin\w*|infrastructure|support|engineer)|active directory)\b", re.I)
 VM = re.compile(r"\b(?:vmware|vsphere|esxi|vcenter)\b", re.I)
 FAMILY = re.compile(r"\b(?:windows|wintel|active directory|vmware|virtuali[sz]ation|systems?|sysadmin|server|infrastructure|technical support|it support)\b", re.I)
-BLOCK = re.compile(r"\b(?:l\s*[13]|level\s*[13]|tier\s*[13]|l2\s*[/&-]\s*3|architect|lead|manager|director|security analyst|data cent(?:er|re) (?:ops|operations|technician)|linux admin|devops|sre|network admin|desktop support|storage admin|backup admin)\b", re.I)
+BLOCK = re.compile(r"\b(?:l\s*[13]|level\s*[13]|tier\s*[13]|l2\s*[/&-]\s*3|architect|lead|manager|director|security analyst|bilingual|data cent(?:er|re) (?:ops|operations|technician)|linux admin|devops|sre|network admin|desktop support|storage admin|backup admin)\b", re.I)
 LOCAL = re.compile(r"\b(?:navi mumbai|mumbai|panvel|thane)\b", re.I)
 REMOTE = re.compile(r"\b(?:remote|work from home|wfh|work from anywhere)\b", re.I)
 INDIA = re.compile(r"\b(?:india|worldwide|global(?:ly)?|anywhere(?: in the world)?)\b", re.I)
@@ -107,6 +107,9 @@ def suitable(title, description="", region="", *, public_remote=False, eligibili
         return False
     text = f"{title} {description}"
     if not (WIN.search(text) or (VM.search(text) and re.search(r"\b(?:windows|active directory)\b", text, re.I))):
+        return False
+    # Escalation to L3 is fine, but explicitly combined L2/L3 ownership is not.
+    if re.search(r"\b(?:l2\s*[/&-]\s*l?3|level\s*2\s*[/&-]\s*(?:level\s*)?3)\b", text, re.I):
         return False
     if SHIFT.search(text) or NOTICE.search(text):
         return False
