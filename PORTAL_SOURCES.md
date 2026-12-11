@@ -32,3 +32,25 @@ python search_jobs_v3.py --portal-only --no-email --no-claude --export-json port
 ```
 
 Integration tests use fixture feeds and mail plus an isolated local database: a repeated run must not report the same imported job as new. This does not validate live Supabase, mailbox provisioning or platform-specific alert templates.
+
+### Additional GitHub source: JobAlfred India
+
+The public [JobAlfred India JSON list by BytArc](https://github.com/BytArc/jobalfred-jobs)
+is a supplemental source, not an exhaustive India search. It covers India roles
+at global companies using Greenhouse, Lever and Ashby. The adapter reads the
+data only: it does not install their code, open autofill links, or sign in.
+It passes recent Windows/Wintel/AD titles for Mumbai/Navi Mumbai and nearby
+locations or explicitly India-remote roles through the existing filters.
+Only recognized ATS job-detail URLs are included, so custom career domains are
+not covered. Job descriptions are absent; verify level, shift and notice on
+the employer page. An upstream snapshot more than 72 hours old is ignored.
+
+Data credit: [JobAlfred by BytArc](https://github.com/BytArc/jobalfred-jobs),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Adapted by filtering
+and normalizing metadata and links. Employers retain rights in their material.
+
+[JobSpy](https://github.com/speedyapply/JobSpy) is already used by this project;
+do not add a duplicate wrapper. Other GitHub references such as
+[Career Page Job Monitor](https://github.com/udaninn/career-page-job-monitor)
+were considered but not installed: they require building and maintaining a
+company board list, rather than providing the ready-to-read India feed.

@@ -4,12 +4,28 @@ import logging
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from unittest.mock import patch
 
 import portal_sources as p
 import search_jobs_v3 as app
+
+
+TEST_ATS_URL = "https://job-boards.greenhouse.io/acme/jobs/12345"
+
+
+def india_job(**changes):
+    return {"title": "Windows System Administrator L2", "company": "Acme",
+            "location": "Mumbai, India", "url": TEST_ATS_URL,
+            "posted": datetime.now(timezone.utc).date().isoformat(),
+            "posted_kind": "first_published", **changes}
+
+
+def india_feed(rows, **changes):
+    return json.dumps({"list": "india-gcc", "licence": "CC-BY-4.0",
+                       "built": datetime.now(timezone.utc).isoformat(),
+                       "jobs": rows, **changes}).encode()
 
 
 class Sources(unittest.TestCase):
@@ -57,29 +73,51 @@ class Sources(unittest.TestCase):
           <link>https://weworkremotely.com/remote-jobs/example-windows</link><pubDate>Wed, 09 Dec 2026 10:00:00 GMT</pubDate>
           <description><![CDATA[Windows Server and VMware]]></description>
         </item></channel></rss>"""
-        with patch.object(p, "read_public", side_effect=[nomads, rss]):
+        with patch.object(p, "read_public", side_effect=[nomads, rss, india_feed([])]):
             rows = list(p.collect_feeds(logging.getLogger(__name__)))
         self.assertEqual([row[0] for row in rows], ["workingnomads", "weworkremotely"])
         self.assertEqual(rows[1][1]["title"], "Windows Server Administrator")
         self.assertGreater(p.l2_keyword_coverage("Wintel Engineer", "AD, VMware, PowerShell, ServiceNow"), 50)
 
+    def test_jobalfred_india_filters_and_links(self):
+        remote = india_job(title="Wintel Engineer", location="Remote - India",
+                           url="https://jobs.lever.co/acme/a150ad69-9e8c-4e45-8a65-2767bbcd4500?utm_source=test")
+        rows = list(p.jobalfred_rows(india_feed([
+            india_job(url="https://boards.greenhouse.io/acme/jobs/12345?gh_src=email"),
+            remote, india_job(title="Windows Software Engineer"),
+            india_job(title="Windows Server L2/L3"),
+            india_job(location="Bengaluru, India"), india_job(location="Remote - APAC"),
+            india_job(location="Remote - India not eligible"),
+            india_job(url="https://jobalfred.com/go/?job=12345"),
+            india_job(url="https://job-boards.greenhouse.io.unknown.test/acme/jobs/12345"),
+            india_job(posted="2026-01-01"), india_job(posted="invalid"), india_job(posted_kind="updated"),
+        ])))
+        self.assertEqual([r["title"] for r in rows], ["Windows System Administrator L2", "Wintel Engineer"])
+        self.assertEqual(rows[0]["job_url"], TEST_ATS_URL)
+        self.assertEqual(rows[1]["job_url"], remote["url"].split("?")[0])
+        self.assertFalse(rows[0]["description"])
+        with self.assertRaises(ValueError):
+            list(p.jobalfred_rows(india_feed([], built=(datetime.now(timezone.utc) - timedelta(days=4)).isoformat())))
+        with self.assertRaises(ValueError):
+            list(p.jobalfred_rows(india_feed([], licence="unknown")))
+
     def test_two_identical_cli_passes_no_mail(self):
-        row = {"title":"Windows Server Administrator L2", "company":"Example",
-               "job_url":"https://weworkremotely.com/remote-jobs/example-windows",
-               "description":"Windows Server, Active Directory, VMware and PowerShell", "location":"India",
-               "date_posted": datetime.now(timezone.utc).isoformat()}
         previous = os.getcwd()
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 os.chdir(tmp)
+                with open("config.yaml", "w") as f:
+                    f.write("portal_sources:\n  l2_wintel_only: true\n")
                 with patch.object(app, "get_supabase_client", return_value=None), \
-                     patch.object(app, "collect_feeds", return_value=[("weworkremotely",row,"Remote — India")]), \
+                     patch.object(p, "read_public", side_effect=lambda url: {p.WN_URL:b"[]", p.WWR_URL:b"<rss/>", p.JOBALFRED_URL:india_feed([india_job()])}[url]), \
                      patch.object(app, "collect_alerts", return_value=[]), \
                      patch.object(app, "run_jobspy_parallel", side_effect=AssertionError("JobSpy called")), \
-                     patch.object(app.sys, "argv", ["search_jobs_v3.py","--portal-only","--no-email","--no-claude","--export-json","result.json"]):
+                     patch.object(app.sys, "argv", ["search_jobs_v3.py","--config","config.yaml","--portal-only","--no-email","--no-claude","--export-json","result.json"]):
                     self.assertEqual(app.main(), 0)
                     with open("result.json") as f:
-                        self.assertEqual(len(json.load(f)["new_jobs"]), 1)
+                        jobs = json.load(f)["new_jobs"]
+                        self.assertEqual(len(jobs), 1)
+                        self.assertEqual(jobs[0]["source"], f"Portal-{p.JOBALFRED_SOURCE}")
                     self.assertEqual(app.main(), 0)
                     with open("result.json") as f:
                         self.assertEqual(json.load(f)["new_jobs"], [])

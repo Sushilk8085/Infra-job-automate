@@ -13,6 +13,8 @@ from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
 WN_URL = "https://www.workingnomads.com/api/exposed_jobs/"
+JOBALFRED_URL = "https://raw.githubusercontent.com/BytArc/jobalfred-jobs/main/data/india-gcc.json"
+JOBALFRED_SOURCE = "JobAlfred (CC BY 4.0)"
 WWR_URL = "https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss"
 DOMAINS = {
     "naukri": ("naukri.com", r"/job-listings-"),
@@ -25,7 +27,7 @@ DOMAINS = {
     "workingnomads": ("workingnomads.com", r"/(?:job/go/\d|jobs/[^/?]+)"),
     "weworkremotely": ("weworkremotely.com", r"/remote-jobs/"),
 }
-WIN = re.compile(r"\b(?:wintel|windows\s+(?:server|admin\w*|infrastructure|support|engineer)|active directory)\b", re.I)
+WIN = re.compile(r"\b(?:wintel|windows\s+(?:server|infrastructure|support|(?:systems?\s+)?(?:admin\w*|engineer))|active directory)\b", re.I)
 VM = re.compile(r"\b(?:vmware|vsphere|esxi|vcenter)\b", re.I)
 FAMILY = re.compile(r"\b(?:windows|wintel|active directory|vmware|virtuali[sz]ation|systems?|sysadmin|server|infrastructure|technical support|it support)\b", re.I)
 BLOCK = re.compile(r"\b(?:l\s*[13]|level\s*[13]|tier\s*[13]|l2\s*[/&-]\s*3|architect|lead|manager|director|security analyst|bilingual|data cent(?:er|re) (?:ops|operations|technician)|linux admin|devops|sre|network admin|desktop support|storage admin|backup admin)\b", re.I)
@@ -37,6 +39,13 @@ SHIFT = re.compile(r"\b(?:night shift|rotat(?:ing|ional) shifts?|us shift)\b", r
 NOTICE = re.compile(r"\b(?:immediate joiners? only|(?:join|joining) within (?:15|30|45|60) days|notice period (?:of |up to )?(?:15|30|45|60) days)\b", re.I)
 ALERT_SUBJECT = re.compile(r"\b(?:job alerts?|jobs? for you|new jobs?|recommended jobs?|job recommendations?|jobs? you (?:may|might) like|jobs? match|matching jobs?|job digest|jobs? of the week)\b", re.I)
 NON_JOB_ALERT = re.compile(r"\b(?:verification|otp|password|application (?:received|sent|submitted)|interview|invited you|recruiter message)\b", re.I)
+ATS_LINKS = {
+    "boards.greenhouse.io": r"/[a-z0-9_-]+/jobs/[0-9]+",
+    "job-boards.greenhouse.io": r"/[a-z0-9_-]+/jobs/[0-9]+",
+    "jobs.lever.co": r"/[a-z0-9_-]+/[a-f0-9-]{36}",
+    "jobs.eu.lever.co": r"/[a-z0-9_-]+/[a-f0-9-]{36}",
+    "jobs.ashbyhq.com": r"/[a-z0-9_-]+/[a-f0-9-]{36}",
+}
 MAX_BYTES = 6 * 1024 * 1024
 
 
@@ -169,6 +178,57 @@ def rss_rows(data):
                "description": plain(field("description")), "date_posted": posted, "location": region}
 
 
+def ats_posting_link(raw):
+    """Only recognized HTTPS job-detail URLs, not aggregators or autofill links."""
+    try:
+        if not isinstance(raw, str) or len(raw) > 1000:
+            return ""
+        parts = urlsplit(raw)
+        host, path = parts.hostname, parts.path.rstrip("/")
+        if (parts.scheme != "https" or parts.netloc != host or host not in ATS_LINKS
+                or not re.fullmatch(ATS_LINKS[host], path, re.I)):
+            return ""
+        if host == "boards.greenhouse.io":
+            host = "job-boards.greenhouse.io"
+        return urlunsplit(("https", host, path, "", ""))
+    except ValueError:
+        return ""
+
+
+def jobalfred_rows(data, *, now=None):
+    """Read and filter the CC BY 4.0 India list (no third-party code or sign-in)."""
+    now = now or datetime.now(timezone.utc)
+    payload = json.loads(data)
+    if (not isinstance(payload, dict) or payload.get("list") != "india-gcc"
+            or payload.get("licence") != "CC-BY-4.0" or not isinstance(payload.get("jobs"), list)):
+        raise ValueError("unexpected JobAlfred feed schema or license")
+    built = datetime.fromisoformat(str(payload.get("built")).replace("Z", "+00:00"))
+    if not built.tzinfo or not now - timedelta(days=3) <= built <= now + timedelta(hours=1):
+        raise ValueError("stale or future JobAlfred feed")
+    for row in payload["jobs"]:
+        if not isinstance(row, dict) or row.get("posted_kind") not in ("first_published", "published", "created"):
+            continue
+        title, company, area = (" ".join(str(row.get(k) or "").split()) for k in ("title", "company", "location"))
+        if any(not v or len(v) > 220 or "<" in v or ">" in v for v in (title, company, area)):
+            continue
+        if re.search(r"\b(?:software|developer|endpoint|detection|intern|principal|staff)\b", title, re.I):
+            continue
+        if (not LOCAL.search(area) and not (REMOTE.search(area) and re.search(r"\bindia\b", area, re.I))
+                or RESTRICTED.search(area) or not suitable(title, region=area)):
+            continue
+        link = ats_posting_link(row.get("url")) or ats_posting_link(row.get("apply_url"))
+        posted = row.get("posted")
+        if not link or not isinstance(posted, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", posted):
+            continue
+        try:
+            if not now.date() - timedelta(days=7) <= datetime.fromisoformat(posted).date() <= now.date():
+                continue
+        except ValueError:
+            continue
+        yield {"title": title, "company": company, "location": area, "job_url": link,
+               "description": "", "date_posted": posted}
+
+
 def collect_feeds(logger):
     for source, url, parser in (("workingnomads", WN_URL, nomads_rows), ("weworkremotely", WWR_URL, rss_rows)):
         try:
@@ -179,6 +239,13 @@ def collect_feeds(logger):
                 yield source, r, f"Remote — {r['location'] or 'India eligibility stated in posting'}"
         except (OSError, ValueError, TypeError, ElementTree.ParseError):
             logger.warning("Official feed %s unavailable; continuing with other sources", source)
+    try:
+        rows = list(jobalfred_rows(read_public(JOBALFRED_URL)))
+        logger.info("GitHub JobAlfred India feed: %d shortlisted", len(rows))
+        for row in rows:
+            yield JOBALFRED_SOURCE, row, f"{row['location']} — verify level, shift and notice"
+    except (OSError, ValueError, TypeError):
+        logger.warning("GitHub JobAlfred India feed unavailable; continuing with other sources")
 
 
 def alert_jobs(message):

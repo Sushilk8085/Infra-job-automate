@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from portal_sources import clean_link, collect_alerts, collect_feeds, l2_keyword_coverage, suitable
+from portal_sources import WIN, ats_posting_link, clean_link, collect_alerts, collect_feeds, l2_keyword_coverage, suitable
 import smtplib
 
 # ── OPTIONAL IMPORTS ─────────────────────────────────────────────────────────
@@ -1151,7 +1151,8 @@ def process_jobspy_results(rows: List[Dict], site: str, location: str, config: C
                 continue
         if is_blocked_title(title):
             continue
-        if not is_relevant_windows_or_vmware(title, desc):
+        if not (is_relevant_windows_or_vmware(title, desc) or
+                (config.get("portal_sources", "l2_wintel_only", default=False) and WIN.search(title))):
             continue
 
         match_pct = (l2_keyword_coverage(title, desc)
@@ -1423,11 +1424,15 @@ def main():
     scraped_all = [] if args.portal_only else run_jobspy_parallel(active_roles, locations, sites, config, logger, metrics)
     if args.portal_only or (not args.test and config.get("portal_sources", "enabled", default=False)):
         from itertools import chain
-        seen_links = {clean_link(j.get("link")) for j in scraped_all}
+        def portal_link_key(link):
+            return clean_link(link) or ats_posting_link(link)
+
+        seen_links = {portal_link_key(j.get("link")) for j in scraped_all}
+        seen_links.discard("")
         for portal, row, location in chain(collect_feeds(logger), collect_alerts(logger, config.get("scraping", "days_old", default=7))):
             link = row["job_url"]
-            key = clean_link(link)
-            if not link or key in seen_links:
+            key = portal_link_key(link)
+            if not key or key in seen_links:
                 continue
             normalized = process_jobspy_results([row], portal, location, config)
             if normalized:
