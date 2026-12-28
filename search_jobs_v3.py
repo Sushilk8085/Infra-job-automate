@@ -95,7 +95,9 @@ def setup_logging(log_file: str) -> logging.Logger:
     """
     logger = logging.getLogger("job_intelligence")
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
 
     fmt = logging.Formatter(
         "%(asctime)s | %(levelname)-8s | %(message)s",
@@ -1118,6 +1120,14 @@ def process_jobspy_results(rows: List[Dict], site: str, location: str, config: C
     company_whitelist = config.get('company_whitelist', default=[])
     cutoff_date       = datetime.now(timezone.utc) - timedelta(days=days_old)
 
+    if config.get('filtering', 'strict_l2', default=False):
+        from l2_digest import qualify
+        for r in rows:
+            item, reason = qualify(r, site, datetime.now(timezone.utc), days_old)
+            if item:
+                out.append(item)
+        return out
+
     for r in rows:
         title      = (r.get("title") or r.get("job_title") or "").strip()
         company    = (r.get("company") or r.get("company_name") or "").strip()
@@ -1191,6 +1201,7 @@ def jobspy_fetch(role: str, location: str, site: str, config: Config, logger: lo
         from jobspy import scrape_jobs
     except ImportError:
         logger.error("JobSpy not installed — pip install python-jobspy")
+        if config.get("filtering", "strict_l2"): raise RuntimeError("JobSpy unavailable")
         return []
 
     max_retries = config.get('scraping', 'max_retries', default=3)
@@ -1256,6 +1267,7 @@ def jobspy_fetch(role: str, location: str, site: str, config: Config, logger: lo
                     time.sleep(wait)
                 else:
                     logger.error(f"All retries failed {site}/{role}/{location}: {sanitize_for_logging(str(e))}")
+                    if config.get("filtering", "strict_l2"): raise RuntimeError("Source query unavailable") from e
                     return []
 
         except Exception as e:
@@ -1265,6 +1277,7 @@ def jobspy_fetch(role: str, location: str, site: str, config: Config, logger: lo
                 time.sleep(wait)
             else:
                 logger.error(f"All retries failed {site}/{role}/{location}: {sanitize_for_logging(str(e))}")
+                if config.get("filtering", "strict_l2"): raise RuntimeError("Source query unavailable") from e
                 return []
     return []
 
@@ -1319,6 +1332,8 @@ def parse_args():
     p.add_argument('--no-cache',    action='store_true', help='Disable response caching')
     p.add_argument('--no-claude',   action='store_true', help='Skip Claude AI scoring')
     p.add_argument('--test',        action='store_true', help='Test mode: 1 role × 1 loc × 1 site')
+    p.add_argument('--durable-prepare', action='store_true', help='Prepare approved L2 digest and checkpoint; no email')
+    p.add_argument('--durable-send', action='store_true', help='Send prepared digest only, no scrape')
     p.add_argument('--verbose',     action='store_true', help='Enable DEBUG logging')
     p.add_argument('--export-json', type=str,    help='Export results to JSON file')
     return p.parse_args()
@@ -1331,6 +1346,19 @@ def parse_args():
 def main():
     args   = parse_args()
     config = Config(args.config)
+    if args.durable_send:
+        from l2_digest import deliver
+        deliver()
+        print("Digest accepted by SMTP; checkpoint acknowledged")
+        return 0
+    if args.durable_prepare:
+        from l2_digest import STATE, read_state
+        if read_state(STATE).get("pending"):
+            raise RuntimeError("Prior report delivery unresolved: reconcile before sending again")
+        config.config['filtering']['strict_l2'] = True
+        config.config['cache']['enabled'] = False
+        config.config['claude_matching']['enabled'] = False
+        config.config['notifications']['email_enabled'] = False
 
     # ── CLI overrides ──────────────────────────────────────────────────────
     if args.roles:       config.config['roles'] = args.roles
@@ -1393,6 +1421,15 @@ def main():
 
     # ── SCRAPE ─────────────────────────────────────────────────────────────
     scraped_all = run_jobspy_parallel(active_roles, locations, sites, config, logger, metrics)
+
+    if args.durable_prepare:
+        from l2_digest import prepare
+        if metrics["queries_failed"] and not metrics["queries_completed"]:
+            raise RuntimeError("All source queries failed; do not send a misleading empty digest")
+        data = prepare(scraped_all, run_now, query_failures=metrics["queries_failed"])
+        logger.info("Durable digest: %s new, %s observed, baseline=%s",
+                    data["new_count"], data["observed"], data["baseline"])
+        return 0
 
     # ── PRIORITY 5: CLAUDE AI SCORING ──────────────────────────────────────
     if scraped_all:
@@ -1488,3 +1525,4 @@ if __name__ == "__main__":
     except Exception as e:
         logging.critical(f"Fatal: {sanitize_for_logging(str(e))}", exc_info=True)
         sys.exit(1)
+
